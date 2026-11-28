@@ -20,6 +20,8 @@ def account_name(value):
 
 
 def private_dir(path):
+    if path.is_symlink():
+        raise ValueError("Private output directories must not be symbolic links")
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.chmod(0o700)
     return path
@@ -33,8 +35,10 @@ class Config:
     def __post_init__(self):
         source = Path(self.source).expanduser().resolve()
         data = Path(self.data).expanduser().resolve()
-        if within(data, REPO):
+        if within(data, REPO) or within(REPO, data):
             raise ValueError("Private output must be outside the source-code repository")
+        if any((parent / ".git").exists() for parent in (data, *data.parents)):
+            raise ValueError("Private output must be outside all Git working trees")
         if within(data, source) or within(source, data):
             raise ValueError("Original WeChat data and derived output must be separate")
         object.__setattr__(self, "source", source)

@@ -91,6 +91,8 @@ def apply_wal(wal, output, key, salt):
 def snapshot(src, folder):
     def inventory():
         wal = Path(str(src) + '-wal')
+        if src.is_symlink() or wal.is_symlink():
+            raise ValueError("Source database and WAL must not be symbolic links")
         return [src] + ([wal] if wal.exists() else [])
 
     def signatures(files):

@@ -25,3 +25,7 @@ the repository README and `docs/SETUP.md`; consult those when setup is necessary
 - Do not run the optional debug-copy or key-capture helpers as part of an ordinary
   lookup. They require the owner's explicit setup decision and personal handling of
   administrator/login prompts.
+
+For CLI pagination, pass the first result's `snapshot` with each subsequent
+`--snapshot` argument. MCP pins its snapshot for the process lifetime; restart it
+after a successful sync when fresh records are needed.

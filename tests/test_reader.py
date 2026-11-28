@@ -14,7 +14,7 @@ from unittest.mock import patch
 from Crypto.Cipher import AES
 from wechat_local_reader import core
 from wechat_local_reader.cli import demo, timestamp
-from wechat_local_reader.config import Config, REPO
+from wechat_local_reader.config import Config, REPO, private_dir
 from wechat_local_reader.mcp_server import call_tool, dispatch
 from wechat_local_reader.store import build_index, index_path, query, sync
 
@@ -120,6 +120,19 @@ class CryptoTests(unittest.TestCase):
                 core.snapshot(source, folder)
             self.assertEqual((folder / 'source.db-wal').read_bytes(), b'new committed data')
 
+    def test_symlinked_wal_is_rejected_without_reading_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, folder = root / 'source.db', root / 'copy'
+            folder.mkdir()
+            source.write_bytes(b'database')
+            secret = root / 'unrelated.txt'
+            secret.write_bytes(b'unrelated data')
+            Path(str(source) + '-wal').symlink_to(secret)
+            with self.assertRaises(ValueError):
+                core.snapshot(source, folder)
+            self.assertEqual(list(folder.iterdir()), [])
+
 
 class QueryTests(unittest.TestCase):
     def setUp(self):
@@ -162,6 +175,60 @@ class QueryTests(unittest.TestCase):
             Config(self.config.source, REPO / 'private')
         with self.assertRaises(ValueError):
             Config(self.config.source, self.config.source / 'output')
+
+    def test_private_roots_reject_git_worktrees_and_output_symlinks(self):
+        root = Path(self.tmp.name)
+        checkout = root / 'checkout'
+        checkout.mkdir()
+        (checkout / '.git').mkdir()
+        with self.assertRaises(ValueError):
+            Config(self.config.source, checkout / 'private')
+        target = root / 'unrelated'
+        target.mkdir()
+        link = root / 'linked-output'
+        link.symlink_to(target, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            private_dir(link)
+
+    def test_malformed_attachment_does_not_expose_raw_xml(self):
+        decoded = Path(self.tmp.name) / 'attachments'
+        decoded.mkdir()
+        table = 'Msg_' + hashlib.md5(b'wxid_friend').hexdigest()
+        with sqlite3.connect(decoded / 'message_demo.db') as con:
+            con.execute('CREATE TABLE Name2Id (user_name TEXT)')
+            con.execute('INSERT INTO Name2Id VALUES (?)', ('wxid_friend',))
+            con.execute(f'CREATE TABLE {table} (local_type INT, create_time INT, message_content TEXT, real_sender_id INT)')
+            con.execute(f'INSERT INTO {table} VALUES (49,1,?,1)', ('<msg><aeskey>synthetic-private-value',))
+        target = Path(self.tmp.name) / 'attachments.sqlite'
+        build_index(decoded, target, self_id='wxid_demo')
+        with sqlite3.connect(target) as con:
+            content = con.execute('SELECT content FROM messages').fetchone()[0]
+        self.assertNotIn('synthetic-private-value', content)
+        self.assertIn('malformed metadata', content)
+
+    def test_pagination_can_stay_on_original_snapshot(self):
+        first = query(self.config, 'wxid_demo', limit=1)
+        folder = self.config.account_dir('wxid_demo')
+        old_run = index_path(self.config, 'wxid_demo').parent
+        import shutil
+        import uuid
+        run_id = uuid.uuid4().hex
+        new_run = old_run.parent / run_id
+        shutil.copytree(old_run, new_run)
+        with sqlite3.connect(new_run / 'messages.sqlite') as con:
+            con.execute("UPDATE messages SET content='new snapshot'")
+        (folder / 'current.json').write_text(json.dumps({'run_id': run_id}))
+        self.assertEqual(query(self.config, 'wxid_demo')['items'][0]['content'], 'new snapshot')
+        pinned = query(self.config, 'wxid_demo', snapshot=first['snapshot'], offset=first['next_offset'])
+        self.assertEqual(pinned['items'][0]['content'], 'Synthetic reply: thank you.')
+        self.assertEqual(call_tool(self.config, 'wxid_demo', 'read_messages',
+                                  {'chat': 'wxid_friend'}, snapshot=first['snapshot'])['snapshot'], first['snapshot'])
+
+    def test_invalid_mcp_params_do_not_crash_server(self):
+        for params in ([], None, 'not an object', 42):
+            response = dispatch(self.config, 'wxid_demo', {
+                'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': params})
+            self.assertEqual(response['error']['code'], -32602)
 
     def test_failed_sync_does_not_publish_a_partial_index(self):
         original = index_path(self.config, 'wxid_demo')

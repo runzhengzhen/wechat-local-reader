@@ -32,9 +32,36 @@ def scan_payload(path, data):
     return errors
 
 
+def check_history():
+    revisions = git("rev-list", "--all").decode().splitlines()
+    errors = []
+    for revision in revisions:
+        try:
+            allow = set(git("show", f"{revision}:PUBLIC_FILES.txt").decode().splitlines())
+        except subprocess.CalledProcessError:
+            errors.append(f"{revision[:12]}: missing historical public allowlist")
+            continue
+        paths = set()
+        for entry in filter(None, git("ls-tree", "-r", "-z", revision).split(b"\0")):
+            metadata, name = entry.split(b"\t", 1)
+            mode, kind, oid = metadata.decode().split()
+            path = name.decode()
+            paths.add(path)
+            if path not in allow or mode not in ("100644", "100755") or kind != "blob":
+                errors.append(f"{revision[:12]}:{path}: forbidden path or file type")
+                continue
+            errors.extend(scan_payload(f"{revision[:12]}:{path}", git("cat-file", "blob", oid)))
+        if paths != allow:
+            errors.append(f"{revision[:12]}: historical file list differs from allowlist")
+    if not revisions:
+        errors.append("No commits to audit")
+    return revisions, errors
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--staged", action="store_true")
+    p.add_argument("--history", action="store_true", help="Also scan every locally available commit and ref")
     args = p.parse_args()
     tree = git("ls-files", "--stage", "-z").split(b"\0")
     if not any(tree):
@@ -54,9 +81,14 @@ def main():
         errors.extend(scan_payload(path, data))
     if set(files) != allow:
         errors.append("Allowlist and index do not contain exactly the same files")
+    if args.history:
+        revisions, historical_errors = check_history()
+        errors.extend(historical_errors)
     if errors:
         raise SystemExit("PUBLICATION BLOCKED\n" + "\n".join(errors))
     print(f"Public boundary passed: {len(files)} allowlisted text files; no matched private payloads.")
+    if args.history:
+        print(f"History passed: {len(revisions)} commits across all local refs.")
 
 
 if __name__ == "__main__":

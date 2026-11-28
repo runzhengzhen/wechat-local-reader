@@ -54,6 +54,7 @@ python3 -m venv .venv
 日期默认北京时间，起点包含、终点不包含；可用 `--timezone` 修改。
 结果为 JSON，含原始时间戳、发送者、消息定位和 `next_offset`。
 每页默认 100 条、最多 500 条；继续传入 `--offset`，直至 `next_offset` 为 null。
+连续翻页时同时传入首个结果的 `--snapshot`，避免同步更新期间混用不同批次。
 不能只读取第一页就声称“全部”。图片、语音、视频和表情会显示占位符，不冒充已识别内容。
 数据库密钥随版本或账号状态变化可能失效；不会承诺一次采集永久有效。
 
@@ -64,6 +65,7 @@ python3 -m venv .venv
 
 默认私人目录：`~/Library/Application Support/WeChatLocalReader/`。
 可通过 `WLR_DATA_DIR` 或 `--data-dir` 改到另一个本地目录，但程序拒绝写入此代码仓库或原始微信目录。
+私人数据目录也不能位于其他 Git 工作区内；派生数据子目录和数据库 WAL 拒绝符号链接。
 `WLR_SOURCE_DIR` / `--source-dir` 只用于选择原始数据根目录。
 
 ```text
@@ -89,6 +91,7 @@ python3 -m venv .venv
 
 提供命令行和三个 MCP 工具：`list_chats`、`read_messages`、`search_messages`。
 MCP 绑定一个明确账号，通过 stdio 通信，没有 HTTP 端口，没有同步、采集、发送或删除工具。
+每个 MCP 进程固定读取启动时的完整快照；完成新同步后，重启该 MCP 进程即可读取新版本。
 
 ```json
 {
@@ -112,7 +115,7 @@ MCP 绑定一个明确账号，通过 stdio 通信，没有 HTTP 端口，没有
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -v
-.venv/bin/python tools/check_public_tree.py
+.venv/bin/python tools/check_public_tree.py --history
 ```
 
 测试全部在临时目录生成虚构数据，覆盖页认证、已提交 WAL、读取者身份、时间边界、分页、

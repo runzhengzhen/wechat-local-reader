@@ -95,7 +95,7 @@ def build_index(decoded, target, *, self_id):
                                         root.findtext(".//appmsg/des"),
                                         root.findtext(".//appmsg/url")) if v)
                                 except ElementTree.ParseError:
-                                    pass
+                                    body = "[attachment: malformed metadata; inspect locally]"
                             elif kind in (3, 34, 43, 47):
                                 body = {3: "[image: not decoded]", 34: "[audio: not transcribed]",
                                         43: "[video]", 47: "[sticker]"}[kind]
@@ -118,6 +118,8 @@ def sync(config, account, *, keys=None, self_id=None):
     source = config.account_dir(account, original=True) / "db_storage"
     if not source.is_dir():
         raise ValueError("Account has no local db_storage directory")
+    if not within(source.resolve(), config.account_dir(account, original=True)):
+        raise ValueError("Source db_storage escapes its account directory")
     keyfile = Path(keys).expanduser().resolve() if keys else folder / "all_keys.json"
     if not keyfile.is_file():
         raise ValueError("Missing local keys; see docs/SETUP.md for the opt-in initial capture")
@@ -156,13 +158,14 @@ def sync(config, account, *, keys=None, self_id=None):
     return report
 
 
-def index_path(config, account):
+def index_path(config, account, run_id=None):
     folder = config.account_dir(account)
     manifest = folder / "current.json"
-    if not manifest.is_file():
-        raise ValueError("No completed snapshot for this account; run sync or demo first")
-    run_id = json.loads(manifest.read_text()).get("run_id", "")
-    if not re.fullmatch(r"[a-f0-9]{32}", run_id):
+    if run_id is None:
+        if manifest.is_symlink() or not manifest.is_file():
+            raise ValueError("No valid completed snapshot; run sync or demo first")
+        run_id = json.loads(manifest.read_text()).get("run_id", "")
+    if not isinstance(run_id, str) or not re.fullmatch(r"[a-f0-9]{32}", run_id):
         raise ValueError("Invalid snapshot manifest")
     path = (folder / "runs" / run_id / "messages.sqlite").resolve()
     if not within(path, folder) or not path.is_file():
@@ -177,7 +180,7 @@ def bounded(value, maximum, *, minimum=0):
 
 
 def query(config, account, *, chat=None, text=None, since=None, until=None,
-          sender="all", limit=100, offset=0, chats=False):
+          sender="all", limit=100, offset=0, chats=False, snapshot=None):
     limit, offset = bounded(limit, 500, minimum=1), bounded(offset, 10000000)
     if sender not in ("all", "self", "other"):
         raise ValueError("sender must be all, self or other")
@@ -204,9 +207,10 @@ def query(config, account, *, chat=None, text=None, since=None, until=None,
     sql = ("SELECT chat_id,chat_name,COUNT(*) AS messages,MAX(ts) AS last_timestamp "
            "FROM messages" + where + " GROUP BY chat_id,chat_name ORDER BY last_timestamp DESC,chat_id"
            if chats else "SELECT * FROM messages" + where + " ORDER BY ts,source,table_name,row_id")
-    with closing(sqlite3.connect(index_path(config, account).as_uri() + "?mode=ro&immutable=1", uri=True)) as con:
+    path = index_path(config, account, snapshot)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as con:
         con.row_factory = sqlite3.Row
         records = [dict(r) for r in con.execute(sql + " LIMIT ? OFFSET ?", params + [limit + 1, offset])]
     more = len(records) > limit
     return {"items": records[:limit], "next_offset": offset + limit if more else None,
-            "limit": limit, "offset": offset}
+            "limit": limit, "offset": offset, "snapshot": path.parent.name}

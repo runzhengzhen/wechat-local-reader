@@ -66,6 +66,7 @@ def parser():
         p.add_argument("--account", required=True)
         p.add_argument("--limit", type=int, default=100)
         p.add_argument("--offset", type=int, default=0)
+        p.add_argument("--snapshot", help="Snapshot ID from a prior page, for consistent pagination")
         if command == "chats":
             p.add_argument("--query")
         else:
@@ -99,12 +100,12 @@ def main():
             result = sync(config, args.account, keys=args.keys, self_id=args.self_id)
         elif args.command == "chats":
             result = query(config, args.account, chats=True, text=args.query,
-                           limit=args.limit, offset=args.offset)
+                           limit=args.limit, offset=args.offset, snapshot=args.snapshot)
         else:
             result = query(config, args.account, chat=args.chat,
                            text=getattr(args, "query", None), sender=args.sender,
                            since=timestamp(args.since, args.timezone), until=timestamp(args.until, args.timezone),
-                           limit=args.limit, offset=args.offset)
+                           limit=args.limit, offset=args.offset, snapshot=args.snapshot)
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (ValueError, OSError, sqlite3.Error, KeyError) as exc:
         # Never include key material or full raw XML in diagnostics.
